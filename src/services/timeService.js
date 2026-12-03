@@ -33,6 +33,34 @@ function parseIsoWallClock(isoString) {
   )
 }
 
+// Firestore exposes the HTTPS Date header to browser origins through CORS.
+// Its config document is already used by the application and needs no new service.
+async function fetchFromFirestore() {
+  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID
+  const apiKey = import.meta.env.VITE_FIREBASE_API_KEY
+  if (!projectId || !apiKey || !/^[a-zA-Z0-9_-]+$/.test(projectId)) {
+    throw new Error('Firebase time source is not configured')
+  }
+
+  const controller = new AbortController()
+  const timeoutId = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS)
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/config/access?key=${encodeURIComponent(apiKey)}`
+    const response = await fetch(endpoint, { cache: 'no-store', signal: controller.signal })
+    if (!response.ok) throw new Error(`Firestore HTTP ${response.status}`)
+
+    const dateHeader = response.headers.get('date')
+    const utcMs = Date.parse(dateHeader ?? '')
+    if (!Number.isFinite(utcMs) || utcMs < Date.UTC(2024, 0, 1) ||
+        new Date(utcMs).toUTCString() !== dateHeader) {
+      throw new Error('Invalid Firestore Date header')
+    }
+    return utcMs - SAO_PAULO_UTC_OFFSET_MS
+  } finally {
+    window.clearTimeout(timeoutId)
+  }
+}
+
 async function fetchFromTimeApiIo() {
   const controller = new AbortController()
   const timeoutId = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS)
@@ -88,29 +116,27 @@ async function fetchFromWorldTimeApi() {
 }
 
 /**
- * Fetches current America/Sao_Paulo time from external APIs.
+ * Fetches current America/Sao_Paulo time from Firestore, with external fallbacks.
  * Never falls back to the browser's Date.now().
  */
 export async function syncExternalTime() {
   if (_inFlightSync) return _inFlightSync
 
   _inFlightSync = (async () => {
-    const providers = [fetchFromTimeApiIo, fetchFromWorldTimeApi]
-
-    for (const provider of providers) {
+    try {
+      let spWallMs
       try {
-        const spWallMs = await provider()
-        _syncAnchor = {
-          spWallMs,
-          perfAtSync: performance.now(),
-        }
-        return true
+        spWallMs = await fetchFromFirestore()
       } catch {
-        /* try next external time provider */
+        // Independent, bounded fallbacks; neither provider is required to work.
+        spWallMs = await Promise.any([fetchFromTimeApiIo(), fetchFromWorldTimeApi()])
       }
+      _syncAnchor = { spWallMs, perfAtSync: performance.now() }
+      return true
+    } catch {
+      // Preserve the last monotonic anchor across temporary outages.
+      return _syncAnchor !== null
     }
-
-    return false
   })().finally(() => {
     _inFlightSync = null
   })
