@@ -76,6 +76,19 @@ export async function saveStaffPinToFirestore(newPin) {
 }
 
 /**
+ * Updates pinSchedule in Firestore (config/access).
+ * Requires the user to be authenticated in Firebase Auth.
+ */
+export async function savePinScheduleToFirestore(pinSchedule) {
+  if (!import.meta.env.VITE_FIREBASE_PROJECT_ID) return false
+
+  const firestore = getDb()
+  const ref = doc(firestore, 'config', 'access')
+  await setDoc(ref, { pinSchedule }, { merge: true })
+  return true
+}
+
+/**
  * Signs in an admin user using email and password.
  */
 export async function signInAdmin(email, password) {

@@ -5,10 +5,11 @@ import { PIN_LENGTH } from '../config/access.js'
 import LanguageSelect from './LanguageSelect.jsx'
 import ThemeToggle from './ThemeToggle.jsx'
 
-export default function PinGate({ onAuthorize, sessionExpired }) {
+export default function PinGate({ onAuthorize, sessionExpired, externalError }) {
   const { t } = useTranslation()
   const [pin, setPin] = useState('')
   const [error, setError] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
 
   function handleChange(event) {
     const nextPin = event.target.value.replace(/\D/g, '').slice(0, PIN_LENGTH)
@@ -16,17 +17,27 @@ export default function PinGate({ onAuthorize, sessionExpired }) {
     if (error) setError(null)
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault()
-    const result = onAuthorize(pin)
+    if (submitting) return
 
-    if (!result.ok) {
-      setError(result.reason)
-      setPin('')
+    setSubmitting(true)
+    try {
+      const result = await onAuthorize(pin)
+
+      if (!result.ok) {
+        setError(result.reason)
+        if (result.reason !== 'timeSyncError') {
+          setPin('')
+        }
+      }
+    } finally {
+      setSubmitting(false)
     }
   }
 
-  const message = error ? t(`pinGate.${error}`) : null
+  const activeError = error ?? externalError
+  const message = activeError ? t(`pinGate.${activeError}`) : null
 
   return (
     <main className="relative flex min-h-svh items-center justify-center px-4 py-10">
@@ -92,10 +103,10 @@ export default function PinGate({ onAuthorize, sessionExpired }) {
 
             <button
               type="submit"
-              disabled={pin.length !== PIN_LENGTH}
+              disabled={submitting || pin.length !== PIN_LENGTH}
               className="btn-primary mt-5 w-full"
             >
-              {t('common.signIn')}
+              {submitting ? '...' : t('common.signIn')}
             </button>
           </form>
 

@@ -37,6 +37,20 @@ export function formatDuration(seconds) {
   return `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
+export function formatCountdown(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00'
+
+  const total = Math.floor(seconds)
+  const days = Math.floor(total / 86_400)
+  if (days <= 0) return formatDuration(total)
+
+  const hours = Math.floor((total % 86_400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+
+  return `${days}d ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
 export function formatBytes(bytes) {
   const value = Number(bytes)
   if (!Number.isFinite(value) || value <= 0) return null

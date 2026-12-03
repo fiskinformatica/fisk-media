@@ -2,67 +2,90 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   clearAuthorization,
   createAuthorization,
+  ensureRemoteConfigLoaded,
   hasExpiredAuthorization,
   readAuthorization,
   saveAuthorization,
-  validatePin,
+  subscribeRemoteConfig,
+  validatePinAsync,
 } from '../services/accessService.js'
+import {
+  ensureExternalTimeSynced,
+  getServerSpWallMs,
+} from '../services/timeService.js'
+
+const MS_PER_DAY = 86_400_000
 
 export function useAccess() {
   const [authorization, setAuthorization] = useState(readAuthorization)
   const [sessionExpired, setSessionExpired] = useState(hasExpiredAuthorization)
 
   useEffect(() => {
+    let active = true
+    let midnightId
+
     const revalidate = () => {
+      if (!active) return
       const fresh = readAuthorization()
 
-      setAuthorization((current) => {
-        if (current && !fresh) return null
-        return current
-      })
-
+      setAuthorization(fresh)
       if (hasExpiredAuthorization()) {
         setSessionExpired(true)
       }
     }
 
-    const intervalId = window.setInterval(revalidate, 60_000)
-    let midnightId
-
     const scheduleMidnight = () => {
-      const now = new Date()
-      const midnight = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate() + 1,
-      )
-      midnightId = window.setTimeout(
-        () => {
-          revalidate()
-          scheduleMidnight()
-        },
-        midnight.getTime() - now.getTime() + 50,
-      )
-    }
-    scheduleMidnight()
+      window.clearTimeout(midnightId)
+      const spWallMs = getServerSpWallMs()
+      if (spWallMs === null) return
 
-    document.addEventListener('visibilitychange', revalidate)
-    window.addEventListener('focus', revalidate)
+      const nextMidnightWallMs = (Math.floor(spWallMs / MS_PER_DAY) + 1) * MS_PER_DAY
+      const delayMs = Math.max(100, nextMidnightWallMs - spWallMs + 50)
+
+      midnightId = window.setTimeout(async () => {
+        await ensureExternalTimeSynced()
+        revalidate()
+        scheduleMidnight()
+      }, delayMs)
+    }
+
+    const syncAndRevalidate = async () => {
+      await Promise.all([
+        ensureExternalTimeSynced(),
+        ensureRemoteConfigLoaded().catch(() => null),
+      ])
+      if (!active) return
+      revalidate()
+      scheduleMidnight()
+    }
+
+    syncAndRevalidate()
+
+    const intervalId = window.setInterval(syncAndRevalidate, 60_000)
+    const unsubscribeConfig = subscribeRemoteConfig(revalidate)
+
+    document.addEventListener('visibilitychange', syncAndRevalidate)
+    window.addEventListener('focus', syncAndRevalidate)
 
     return () => {
+      active = false
       window.clearInterval(intervalId)
       window.clearTimeout(midnightId)
-      document.removeEventListener('visibilitychange', revalidate)
-      window.removeEventListener('focus', revalidate)
+      unsubscribeConfig()
+      document.removeEventListener('visibilitychange', syncAndRevalidate)
+      window.removeEventListener('focus', syncAndRevalidate)
     }
   }, [])
 
-  const authorize = useCallback((pin) => {
-    const result = validatePin(pin)
+  const authorize = useCallback(async (pin) => {
+    const result = await validatePinAsync(pin)
 
     if (!result.ok) return result
 
-    const nextAuthorization = createAuthorization()
+    const nextAuthorization = createAuthorization(
+      result.periodKey,
+      result.validUntilUtc,
+    )
     saveAuthorization(nextAuthorization)
     setAuthorization(nextAuthorization)
     setSessionExpired(false)

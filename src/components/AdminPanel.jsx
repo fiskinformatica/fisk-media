@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
+  CalendarClock,
   Download,
   KeyRound,
   Lock,
@@ -18,16 +19,22 @@ import { PIN_LENGTH, STAFF_PASSWORD } from '../config/access.js'
 import { useLibrary } from '../hooks/useLibrary.js'
 import {
   clearStaffPassword,
+  getPinSchedule,
+  getTodayDateKey,
   hasCustomStaffPassword,
   setStaffPassword,
+  subscribeRemoteConfig,
+  updateRemotePinSchedule,
   updateRemoteStaffPin,
 } from '../services/accessService.js'
 import {
   onAdminAuthStateChanged,
+  savePinScheduleToFirestore,
   saveStaffPinToFirestore,
   signInAdmin,
   signOutAdmin,
 } from '../services/firebaseService.js'
+import { ensureExternalTimeSynced } from '../services/timeService.js'
 import { buildSnapshot, downloadSnapshot } from '../services/snapshotService.js'
 import { exportFolderOrders, resetLocalOrders } from '../utils/folderOrder.js'
 import { formatLastSync } from '../utils/format.js'
@@ -46,6 +53,13 @@ export default function AdminPanel() {
   const [staffError, setStaffError] = useState(null)
   const [staffNotice, setStaffNotice] = useState(null)
   const [isUpdatingStaff, setIsUpdatingStaff] = useState(false)
+  const [scheduleMode, setScheduleMode] = useState(() => getPinSchedule().mode)
+  const [scheduleDay, setScheduleDay] = useState(
+    () => getPinSchedule().dayOfMonth ?? 1,
+  )
+  const [isUpdatingSchedule, setIsUpdatingSchedule] = useState(false)
+  const [scheduleError, setScheduleError] = useState(null)
+  const [scheduleNotice, setScheduleNotice] = useState(null)
 
   const {
     library,
@@ -63,6 +77,14 @@ export default function AdminPanel() {
       setUnlocked(Boolean(user))
     })
     return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    return subscribeRemoteConfig(() => {
+      const remote = getPinSchedule()
+      setScheduleMode(remote.mode)
+      setScheduleDay(remote.dayOfMonth ?? 1)
+    })
   }, [])
 
   useEffect(() => {
@@ -120,6 +142,41 @@ export default function AdminPanel() {
     }
   }
 
+  async function handleScheduleSubmit(event) {
+    event.preventDefault()
+    setIsUpdatingSchedule(true)
+    setScheduleError(null)
+    setScheduleNotice(null)
+
+    try {
+      const clampedDay = Math.min(31, Math.max(1, Number(scheduleDay) || 1))
+      const nextSchedule = {
+        mode: scheduleMode,
+        dayOfMonth: clampedDay,
+      }
+
+      if (scheduleMode === 'biweekly' || scheduleMode === '30d') {
+        const synced = await ensureExternalTimeSynced()
+        const todayKey = synced ? getTodayDateKey() : null
+        if (!todayKey) {
+          setScheduleError(t('pinGate.timeSyncError'))
+          setIsUpdatingSchedule(false)
+          return
+        }
+        nextSchedule.anchorDate = todayKey
+      }
+
+      await savePinScheduleToFirestore(nextSchedule)
+      updateRemotePinSchedule(nextSchedule)
+      setScheduleNotice(t('admin.scheduleUpdated'))
+    } catch (err) {
+      console.error(err)
+      setScheduleError(t('admin.scheduleFailed'))
+    } finally {
+      setIsUpdatingSchedule(false)
+    }
+  }
+
   async function handleStaffPinReset() {
     setIsUpdatingStaff(true)
     setStaffError(null)
@@ -138,6 +195,41 @@ export default function AdminPanel() {
       setStaffError(t('admin.updateFailed'))
     } finally {
       setIsUpdatingStaff(false)
+    }
+  }
+
+  async function handleScheduleSubmit(event) {
+    event.preventDefault()
+    setIsUpdatingSchedule(true)
+    setScheduleError(null)
+    setScheduleNotice(null)
+
+    try {
+      const clampedDay = Math.min(31, Math.max(1, Number(scheduleDay) || 1))
+      const nextSchedule = {
+        mode: scheduleMode,
+        dayOfMonth: clampedDay,
+      }
+
+      if (scheduleMode === 'biweekly' || scheduleMode === '30d') {
+        const synced = await ensureExternalTimeSynced()
+        const todayKey = synced ? getTodayDateKey() : null
+        if (!todayKey) {
+          setScheduleError(t('pinGate.timeSyncError'))
+          setIsUpdatingSchedule(false)
+          return
+        }
+        nextSchedule.anchorDate = todayKey
+      }
+
+      await savePinScheduleToFirestore(nextSchedule)
+      updateRemotePinSchedule(nextSchedule)
+      setScheduleNotice(t('admin.scheduleUpdated'))
+    } catch (err) {
+      console.error(err)
+      setScheduleError(t('admin.scheduleFailed'))
+    } finally {
+      setIsUpdatingSchedule(false)
     }
   }
 
@@ -282,14 +374,12 @@ export default function AdminPanel() {
           </p>
         </form>
       ) : (
-        <div className="mt-5 space-y-5 xl:grid xl:grid-cols-2 xl:items-start xl:gap-5 xl:space-y-0">
+        <div className="mt-6 space-y-6">
           {changes && (
-            <div className="xl:col-span-2">
-              <ChangeNotice changes={changes} onDismiss={dismissChanges} />
-            </div>
+            <ChangeNotice changes={changes} onDismiss={dismissChanges} />
           )}
 
-          <div>
+          <div className="rounded-2xl border border-stone-200/80 bg-stone-50/40 p-4 sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
               <div className="min-w-0 flex-1">
                 <h3 className="text-base font-semibold tracking-tight text-stone-900">
@@ -306,7 +396,7 @@ export default function AdminPanel() {
               />
             </div>
 
-            <div className="mt-4 flex items-center gap-2 rounded-xl bg-stone-50 px-3 py-2.5 text-xs text-stone-500">
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-stone-200/70 bg-surface px-3.5 py-2.5 text-xs text-stone-500">
               <RefreshCw
                 className={`h-3.5 w-3.5 shrink-0 ${
                   isSyncing ? 'animate-spin text-brand-600' : 'text-stone-400'
@@ -318,7 +408,7 @@ export default function AdminPanel() {
               </span>
             </div>
 
-            <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-3">
+            <div className="mt-3 rounded-xl border border-stone-200 bg-surface px-4 py-3.5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-stone-700">
@@ -363,10 +453,10 @@ export default function AdminPanel() {
             )}
           </div>
 
-          <div className="border-t border-stone-100 pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5">
+          <div className="rounded-2xl border border-stone-200/80 bg-stone-50/40 p-4 sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
               <div className="flex min-w-0 items-start gap-3">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-stone-100 text-stone-600">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface text-stone-600 ring-1 ring-stone-200/70">
                   <KeyRound className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
@@ -380,10 +470,10 @@ export default function AdminPanel() {
               </div>
 
               <span
-                className={`flex w-40 shrink-0 items-center justify-center overflow-hidden rounded-full px-2.5 py-1 text-center text-[11px] font-medium whitespace-nowrap sm:w-44 ${
+                className={`inline-flex shrink-0 items-center self-start rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ${
                   customStaffPin
                     ? 'bg-brand-50 text-brand-700'
-                    : 'bg-stone-100 text-stone-500'
+                    : 'bg-surface text-stone-500 ring-1 ring-stone-200/70'
                 }`}
               >
                 {customStaffPin
@@ -392,8 +482,8 @@ export default function AdminPanel() {
               </span>
             </div>
 
-            <form onSubmit={handleStaffPinSubmit} className="mt-4 space-y-3" noValidate>
-              <div className="grid gap-3 sm:grid-cols-2">
+            <form onSubmit={handleStaffPinSubmit} className="mt-5 max-w-xl space-y-4" noValidate>
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="new-staff-pin" className="eyebrow mb-1.5 block">
                     {t('admin.newPin')}
@@ -456,7 +546,7 @@ export default function AdminPanel() {
                 </p>
               )}
 
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2.5">
                 <button
                   type="submit"
                   disabled={
@@ -464,7 +554,7 @@ export default function AdminPanel() {
                     newStaffPin.length !== PIN_LENGTH ||
                     confirmStaffPin.length !== PIN_LENGTH
                   }
-                  className="btn-primary min-h-9 w-full py-2 text-xs sm:w-40"
+                  className="btn-primary min-h-10 w-full py-2 text-xs sm:w-auto sm:px-5"
                 >
                   <span className="min-w-0 truncate">{t('admin.updatePin')}</span>
                 </button>
@@ -474,7 +564,7 @@ export default function AdminPanel() {
                     type="button"
                     onClick={handleStaffPinReset}
                     disabled={isUpdatingStaff}
-                    className="btn-secondary min-h-9 w-full py-2 text-xs sm:w-60"
+                    className="btn-secondary min-h-10 w-full py-2 text-xs sm:w-auto sm:px-5"
                   >
                     <Undo2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span className="min-w-0 truncate">
@@ -486,7 +576,98 @@ export default function AdminPanel() {
             </form>
           </div>
 
-          <div className="border-t border-stone-100 pt-5 xl:col-span-2">
+          <div className="rounded-2xl border border-stone-200/80 bg-stone-50/40 p-4 sm:p-5">
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface text-stone-600 ring-1 ring-stone-200/70">
+                <CalendarClock className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold tracking-tight text-stone-900">
+                  {t('admin.scheduleTitle')}
+                </h3>
+                <p className="mt-0.5 text-sm leading-relaxed text-stone-500">
+                  {t('admin.scheduleDesc')}
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleScheduleSubmit} className="mt-5 max-w-xl space-y-4" noValidate>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="pin-schedule-mode" className="eyebrow mb-1.5 block">
+                    {t('admin.scheduleFrequency')}
+                  </label>
+                  <select
+                    id="pin-schedule-mode"
+                    value={scheduleMode}
+                    onChange={(event) => {
+                      setScheduleMode(event.target.value)
+                      setScheduleError(null)
+                      setScheduleNotice(null)
+                    }}
+                    className="field-control h-11 px-3 text-sm font-medium"
+                  >
+                    <option value="daily">{t('admin.scheduleDaily')}</option>
+                    <option value="biweekly">{t('admin.scheduleBiweekly')}</option>
+                    <option value="30d">{t('admin.schedule30d')}</option>
+                    <option value="monthly_day">{t('admin.scheduleMonthlyDay')}</option>
+                  </select>
+                </div>
+
+                {scheduleMode === 'monthly_day' && (
+                  <div>
+                    <label htmlFor="pin-schedule-day" className="eyebrow mb-1.5 block">
+                      {t('admin.scheduleDayLabel')}
+                    </label>
+                    <input
+                      id="pin-schedule-day"
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={scheduleDay}
+                      onChange={(event) => {
+                        setScheduleDay(event.target.value)
+                        setScheduleError(null)
+                        setScheduleNotice(null)
+                      }}
+                      className="field-control h-11 px-3 text-sm font-medium"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {scheduleError && (
+                <p
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs leading-relaxed text-red-600"
+                >
+                  <AlertCircle
+                    className="mt-px h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  {scheduleError}
+                </p>
+              )}
+
+              {scheduleNotice && (
+                <p className="text-xs leading-relaxed text-brand-700">
+                  {scheduleNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={isUpdatingSchedule}
+                className="btn-primary min-h-10 w-full py-2 text-xs sm:w-auto sm:px-5"
+              >
+                <span className="min-w-0 truncate">
+                  {t('admin.scheduleSave')}
+                </span>
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-2xl border border-stone-200/80 bg-stone-50/40 p-4 sm:p-5">
             <FolderOrderPanel library={library} />
           </div>
         </div>

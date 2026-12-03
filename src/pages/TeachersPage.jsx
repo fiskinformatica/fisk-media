@@ -6,17 +6,22 @@ import {
   Copy,
   KeyRound,
   LogOut,
+  QrCode,
   ShieldCheck,
   Timer,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import AdminPanel from '../components/AdminPanel.jsx'
 import LanguageSelect from '../components/LanguageSelect.jsx'
+import PinQrModal from '../components/PinQrModal.jsx'
 import ThemeToggle from '../components/ThemeToggle.jsx'
 import { PIN_LENGTH } from '../config/access.js'
 import {
   clearAuthorization,
+  ensureRemoteConfigLoaded,
   getAdminPinInfo,
+  getRemainingPinMs,
+  subscribeRemoteConfig,
   validateStaffPinAsync,
 } from '../services/accessService.js'
 import {
@@ -24,14 +29,11 @@ import {
   signInAdmin,
   signOutAdmin,
 } from '../services/firebaseService.js'
-import { formatDuration } from '../utils/format.js'
-
-function formatValidUntil(date) {
-  return new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
-}
+import {
+  ensureExternalTimeSynced,
+  formatSpDateTime,
+} from '../services/timeService.js'
+import { formatCountdown } from '../utils/format.js'
 
 function fallbackCopy(text) {
   const textarea = document.createElement('textarea')
@@ -99,7 +101,8 @@ export default function TeachersPage() {
   const [pinInfo, setPinInfo] = useState(null)
   const [error, setError] = useState(null)
   const [copied, setCopied] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
+  const [showQrModal, setShowQrModal] = useState(false)
+  const [remainingSeconds, setRemainingSeconds] = useState(0)
   const [isAdminMode, setIsAdminMode] = useState(false)
   const [adminEmail, setAdminEmail] = useState('admin@fisk.com.br')
   const [adminPassword, setAdminPassword] = useState('')
@@ -107,30 +110,63 @@ export default function TeachersPage() {
   const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false)
 
   useEffect(() => {
-    const unsubscribe = onAdminAuthStateChanged((user) => {
+    let active = true
+    const unsubscribe = onAdminAuthStateChanged(async (user) => {
       const hasUser = Boolean(user)
       setIsFirebaseAdmin(hasUser)
-      if (hasUser && !pinInfo) {
-        setPinInfo(getAdminPinInfo())
+      if (hasUser) {
+        await Promise.all([
+          ensureExternalTimeSynced(),
+          ensureRemoteConfigLoaded().catch(() => null),
+        ])
+        if (!active) return
+        const info = getAdminPinInfo()
+        if (info) {
+          setPinInfo(info)
+          setRemainingSeconds(Math.ceil(getRemainingPinMs(info) / 1000))
+        }
       }
     })
-    return unsubscribe
-  }, [pinInfo])
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
 
   useEffect(() => {
     if (!pinInfo) return undefined
 
-    const intervalId = window.setInterval(() => {
-      const current = Date.now()
-      setNow(current)
-
-      if (current >= pinInfo.validUntil.getTime()) {
-        setPinInfo(getAdminPinInfo())
+    const unsubscribeConfig = subscribeRemoteConfig(() => {
+      const fresh = getAdminPinInfo()
+      if (fresh) {
+        setPinInfo(fresh)
+        setRemainingSeconds(Math.ceil(getRemainingPinMs(fresh) / 1000))
         setCopied(false)
+      }
+    })
+
+    let refreshing = false
+    const intervalId = window.setInterval(async () => {
+      const ms = getRemainingPinMs(pinInfo)
+      setRemainingSeconds(Math.ceil(ms / 1000))
+
+      if (ms <= 0 && !refreshing) {
+        refreshing = true
+        await ensureExternalTimeSynced()
+        const fresh = getAdminPinInfo()
+        if (fresh) {
+          setPinInfo(fresh)
+          setRemainingSeconds(Math.ceil(getRemainingPinMs(fresh) / 1000))
+          setCopied(false)
+        }
+        refreshing = false
       }
     }, 1000)
 
-    return () => window.clearInterval(intervalId)
+    return () => {
+      unsubscribeConfig()
+      window.clearInterval(intervalId)
+    }
   }, [pinInfo])
 
   function handleChange(event) {
@@ -144,7 +180,10 @@ export default function TeachersPage() {
     setSubmitting(true)
     setError(null)
 
-    const isValid = await validateStaffPinAsync(pin)
+    const [isValid, timeOk] = await Promise.all([
+      validateStaffPinAsync(pin),
+      ensureExternalTimeSynced(),
+    ])
     if (!isValid) {
       setError(t('teacher.wrongPin'))
       setPin('')
@@ -152,10 +191,17 @@ export default function TeachersPage() {
       return
     }
 
+    const info = timeOk ? getAdminPinInfo() : null
+    if (!info) {
+      setError(t('pinGate.timeSyncError'))
+      setSubmitting(false)
+      return
+    }
+
     setError(null)
     setPin('')
-    setNow(Date.now())
-    setPinInfo(getAdminPinInfo())
+    setPinInfo(info)
+    setRemainingSeconds(Math.ceil(getRemainingPinMs(info) / 1000))
     setSubmitting(false)
   }
 
@@ -166,9 +212,16 @@ export default function TeachersPage() {
 
     try {
       await signInAdmin(adminEmail.trim(), adminPassword)
+      await Promise.all([
+        ensureExternalTimeSynced(),
+        ensureRemoteConfigLoaded().catch(() => null),
+      ])
       setAdminPassword('')
-      setNow(Date.now())
-      setPinInfo(getAdminPinInfo())
+      const info = getAdminPinInfo()
+      if (info) {
+        setPinInfo(info)
+        setRemainingSeconds(Math.ceil(getRemainingPinMs(info) / 1000))
+      }
     } catch {
       setError(t('admin.wrongCredentials'))
     } finally {
@@ -399,16 +452,14 @@ export default function TeachersPage() {
     )
   }
 
-  const countdown = formatDuration(
-    Math.max(0, Math.ceil((pinInfo.validUntil.getTime() - now) / 1000)),
-  )
+  const countdown = formatCountdown(Math.max(0, remainingSeconds))
 
   return (
     <main className="flex min-h-svh flex-col px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5">
         <TeacherHeader onLogout={handleLogout} />
 
-        <div className="grid min-w-0 flex-1 items-start gap-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+        <div className="grid min-w-0 flex-1 items-start gap-6 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-6">
             <section className="card-elevated animate-rise p-7 sm:p-8 lg:p-9">
               <div className="text-center">
@@ -427,18 +478,31 @@ export default function TeachersPage() {
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="btn-primary mt-3 w-full lg:mt-4"
-              >
-                {copied ? (
-                  <Check className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-4 w-4" aria-hidden="true" />
-                )}
-                {copied ? t('teacher.pinCopied') : t('teacher.copyPin')}
-              </button>
+              <div className="mt-3 grid grid-cols-2 gap-2.5 lg:mt-4">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="btn-primary w-full px-3 text-xs sm:text-sm"
+                >
+                  {copied ? (
+                    <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 truncate">
+                    {copied ? t('teacher.pinCopied') : t('teacher.copyPin')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(true)}
+                  className="btn-secondary w-full px-3 text-xs sm:text-sm"
+                >
+                  <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{t('teacher.qrButton')}</span>
+                </button>
+              </div>
 
               <div className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-brand-50 px-3 py-2 text-xs font-medium text-brand-700 tabular-nums">
                 <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -448,7 +512,7 @@ export default function TeachersPage() {
               <div className="mt-5 rounded-xl bg-stone-50 px-3.5 py-3 text-xs leading-relaxed text-stone-500">
                 <p>
                   {t('teacher.validUntil', {
-                    time: formatValidUntil(pinInfo.validUntil),
+                    time: formatSpDateTime(pinInfo.validUntil),
                   })}
                 </p>
               </div>
@@ -458,6 +522,16 @@ export default function TeachersPage() {
           <AdminPanel />
         </div>
       </div>
+
+      {showQrModal && (
+        <PinQrModal
+          pin={pinInfo.currentPin}
+          validUntilLabel={t('teacher.validUntil', {
+            time: formatSpDateTime(pinInfo.validUntil),
+          })}
+          onClose={() => setShowQrModal(false)}
+        />
+      )}
     </main>
   )
 }

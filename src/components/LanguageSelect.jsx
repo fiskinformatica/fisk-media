@@ -19,6 +19,23 @@ export default function LanguageSelect({ className = '' }) {
   const optionRefs = useRef([])
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(currentIndex)
+  const [align, setAlign] = useState('right')
+
+  function updateAlignment() {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+
+    const menuWidth = 176
+    const margin = 12
+    const fitsLeftward = rect.right >= menuWidth + margin
+    const fitsRightward = window.innerWidth - rect.left >= menuWidth + margin
+
+    if (!fitsLeftward && fitsRightward) {
+      setAlign('left')
+    } else {
+      setAlign('right')
+    }
+  }
 
   useEffect(() => {
     if (!open) return undefined
@@ -54,6 +71,7 @@ export default function LanguageSelect({ className = '' }) {
     event.preventDefault()
 
     if (!open) {
+      updateAlignment()
       setOpen(true)
       setActiveIndex(currentIndex)
       return
@@ -79,7 +97,10 @@ export default function LanguageSelect({ className = '' }) {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${t('common.language')}: ${current.label}`}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open) updateAlignment()
+          setOpen((value) => !value)
+        }}
         className="inline-flex h-9 min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-surface px-2 text-stone-500 transition duration-200 ease-out hover:border-stone-300 hover:text-ink hover:shadow-sm active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
       >
         <FlagIcon country={current.country} />
@@ -93,7 +114,11 @@ export default function LanguageSelect({ className = '' }) {
       </button>
 
       {open && (
-        <div className="absolute top-full right-0 z-50 mt-2 w-44 overflow-hidden rounded-xl border border-stone-200 bg-surface p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.4)]">
+        <div
+          className={`absolute top-full z-50 mt-2 w-44 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-stone-200 bg-surface p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.4)] ${
+            align === 'left' ? 'left-0' : 'right-0'
+          }`}
+        >
           <div
             role="listbox"
             aria-label={t('common.language')}
@@ -115,7 +140,7 @@ export default function LanguageSelect({ className = '' }) {
                   className={`flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 ${
                     selected
                       ? 'bg-brand-50 font-semibold text-brand-700'
-                      : 'text-stone-600 hover:bg-surface hover:text-ink'
+                      : 'text-stone-600 hover:bg-stone-100 hover:text-ink'
                   }`}
                 >
                   <FlagIcon country={country} />
