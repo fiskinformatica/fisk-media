@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CalendarClock,
+  CloudUpload,
   Download,
   KeyRound,
   Lock,
@@ -33,6 +34,7 @@ import {
   saveStaffPinToFirestore,
   signInAdmin,
   signOutAdmin,
+  uploadSnapshotToStorage,
 } from '../services/firebaseService.js'
 import { ensureExternalTimeSynced } from '../services/timeService.js'
 import { buildSnapshot, downloadSnapshot } from '../services/snapshotService.js'
@@ -47,6 +49,9 @@ export default function AdminPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [published, setPublished] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
+  const [uploadError, setUploadError] = useState(null)
+  const [uploadSuccess, setUploadSuccess] = useState(false)
   const [customStaffPin, setCustomStaffPin] = useState(hasCustomStaffPassword)
   const [newStaffPin, setNewStaffPin] = useState('')
   const [confirmStaffPin, setConfirmStaffPin] = useState('')
@@ -270,6 +275,30 @@ export default function AdminPanel() {
     setPublished(true)
   }
 
+  async function handleUploadToFirebase() {
+    if (!library) return
+
+    setIsUploading(true)
+    setUploadError(null)
+    setUploadSuccess(false)
+
+    try {
+      const snapshot = buildSnapshot({ library, folderOrder: exportFolderOrders() })
+      await uploadSnapshotToStorage(snapshot)
+      resetLocalOrders()
+      setUploadSuccess(true)
+      setPublished(false)
+      
+      // Auto-dismiss success message after 5 seconds
+      setTimeout(() => setUploadSuccess(false), 5000)
+    } catch (err) {
+      console.error('[AdminPanel] Upload failed:', err)
+      setUploadError(err.message || t('admin.uploadFailed'))
+    } finally {
+      setIsUploading(false)
+    }
+  }
+
   return (
     <section className="card-elevated animate-rise p-5 sm:p-6 lg:p-7">
       <div className="flex items-start justify-between gap-4">
@@ -408,29 +437,64 @@ export default function AdminPanel() {
               </span>
             </div>
 
-            <div className="mt-3 rounded-xl border border-stone-200 bg-surface px-4 py-3.5">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-stone-700">
-                    {t('admin.publishTitle')}
-                  </p>
-                  <p className="mt-0.5 text-xs leading-relaxed break-words text-stone-400">
-                    {published
-                      ? t('admin.publishedDesc')
-                      : t('admin.publishDesc')}
-                  </p>
+            <div className="mt-3 space-y-3">
+              {/* Upload to Firebase Storage */}
+              <div className="rounded-xl border border-stone-200 bg-surface px-4 py-3.5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-stone-700">
+                      Publicar no Firebase Storage
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed break-words text-stone-400">
+                      {uploadSuccess
+                        ? 'Snapshot publicado com sucesso! Atualização disponível para todos.'
+                        : 'Atualiza o snapshot para todos os usuários sem rebuild.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleUploadToFirebase}
+                    disabled={!library || isUploading}
+                    className="btn-primary min-h-9 w-full max-w-full shrink-0 py-2 text-xs sm:w-48 disabled:opacity-50"
+                  >
+                    <CloudUpload className={`h-4 w-4 shrink-0 ${isUploading ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                    <span className="min-w-0 truncate">
+                      {isUploading ? 'Publicando...' : 'Publicar Online'}
+                    </span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handlePublish}
-                  disabled={!library}
-                  className="btn-secondary min-h-9 w-full max-w-full shrink-0 py-2 text-xs sm:w-48"
-                >
-                  <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 truncate">
-                    {t('admin.downloadSnapshot')}
-                  </span>
-                </button>
+                {uploadError && (
+                  <p className="mt-2 rounded-lg border border-red-200/70 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700">
+                    {uploadError}
+                  </p>
+                )}
+              </div>
+
+              {/* Download Local Backup */}
+              <div className="rounded-xl border border-stone-200 bg-surface px-4 py-3.5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-stone-700">
+                      {t('admin.publishTitle')}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed break-words text-stone-400">
+                      {published
+                        ? t('admin.publishedDesc')
+                        : 'Baixa uma cópia local do snapshot como backup.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePublish}
+                    disabled={!library}
+                    className="btn-secondary min-h-9 w-full max-w-full shrink-0 py-2 text-xs sm:w-48"
+                  >
+                    <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 truncate">
+                      {t('admin.downloadSnapshot')}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
 

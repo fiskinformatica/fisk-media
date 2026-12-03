@@ -6,6 +6,12 @@ import {
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth'
+import {
+  getStorage,
+  ref,
+  uploadString,
+  getDownloadURL,
+} from 'firebase/storage'
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -19,6 +25,7 @@ const firebaseConfig = {
 let _app = null
 let _db = null
 let _auth = null
+let _storage = null
 
 function getAppInstance() {
   if (!_app) {
@@ -39,6 +46,13 @@ export function getFirebaseAuth() {
     _auth = getAuth(getAppInstance())
   }
   return _auth
+}
+
+export function getFirebaseStorage() {
+  if (!_storage) {
+    _storage = getStorage(getAppInstance())
+  }
+  return _storage
 }
 
 /**
@@ -111,4 +125,47 @@ export async function signOutAdmin() {
 export function onAdminAuthStateChanged(callback) {
   const auth = getFirebaseAuth()
   return onAuthStateChanged(auth, callback)
+}
+
+/**
+ * Uploads a snapshot to Firebase Storage (library.json).
+ * Returns the download URL.
+ */
+export async function uploadSnapshotToStorage(snapshot) {
+  if (!import.meta.env.VITE_FIREBASE_PROJECT_ID) {
+    throw new Error('Firebase not configured')
+  }
+
+  const storage = getFirebaseStorage()
+  const snapshotRef = ref(storage, 'library.json')
+  const jsonString = JSON.stringify(snapshot)
+
+  await uploadString(snapshotRef, jsonString, 'raw', {
+    contentType: 'application/json',
+    cacheControl: 'public, max-age=300', // 5 minutes
+    customMetadata: {
+      version: snapshot.v?.toString() || '1',
+      publishedAt: snapshot.publishedAt || new Date().toISOString(),
+    },
+  })
+
+  const downloadURL = await getDownloadURL(snapshotRef)
+  return downloadURL
+}
+
+/**
+ * Gets the download URL for the snapshot in Firebase Storage.
+ * Returns null if file doesn't exist or Firebase is not configured.
+ */
+export async function getSnapshotURL() {
+  if (!import.meta.env.VITE_FIREBASE_PROJECT_ID) return null
+
+  try {
+    const storage = getFirebaseStorage()
+    const snapshotRef = ref(storage, 'library.json')
+    return await getDownloadURL(snapshotRef)
+  } catch (error) {
+    console.warn('[Firebase Storage] Could not get snapshot URL:', error.message)
+    return null
+  }
 }

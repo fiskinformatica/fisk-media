@@ -1,4 +1,5 @@
 import { normalizeLibrary } from '../utils/normalize.js'
+import { getSnapshotURL } from './firebaseService.js'
 
 const SNAPSHOT_FILE = 'library.json'
 const BASE_URL = import.meta.env.BASE_URL || './'
@@ -18,11 +19,42 @@ function isValidLibrary(library) {
 
 export async function fetchSnapshot({ signal } = {}) {
   try {
-    const response = await fetch(SNAPSHOT_URL, {
+    // Try to fetch from Firebase Storage first
+    let url = await getSnapshotURL()
+    
+    // Fallback to local file if Firebase Storage is not available
+    if (!url) {
+      console.info('[Snapshot] Firebase Storage not available, using local file')
+      url = SNAPSHOT_URL
+    } else {
+      console.info('[Snapshot] Loading from Firebase Storage')
+    }
+
+    const response = await fetch(url, {
       signal,
       cache: 'no-cache',
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      // If Firebase Storage fails, try local fallback
+      if (url !== SNAPSHOT_URL) {
+        console.warn('[Snapshot] Firebase Storage fetch failed, trying local fallback')
+        const fallbackResponse = await fetch(SNAPSHOT_URL, {
+          signal,
+          cache: 'no-cache',
+        })
+        if (!fallbackResponse.ok) return null
+        
+        const snapshot = await fallbackResponse.json()
+        if (snapshot?.v !== 1 || !isValidLibrary(snapshot.library)) return null
+
+        const library = normalizeLibrary(snapshot.library)
+        const errors = (library.errors ?? []).filter(
+          (entry) => entry?.code !== 'retry',
+        )
+        return { ...snapshot, library: { ...library, errors } }
+      }
+      return null
+    }
 
     const snapshot = await response.json()
     if (snapshot?.v !== 1 || !isValidLibrary(snapshot.library)) return null
@@ -32,7 +64,8 @@ export async function fetchSnapshot({ signal } = {}) {
       (entry) => entry?.code !== 'retry',
     )
     return { ...snapshot, library: { ...library, errors } }
-  } catch {
+  } catch (error) {
+    console.warn('[Snapshot] Error fetching snapshot:', error.message)
     return null
   }
 }
